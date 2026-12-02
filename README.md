@@ -2,7 +2,7 @@
 
 <img src="https://github.com/user-attachments/assets/55065901-7859-4de3-bc75-1330d41128cb" alt="vehicle-mileage" style="width:200px;"/>
 
-A simple script for QBCore, QBox & ESX to show your vehicle's mileage in-game. When driving a vehicle that is owned (stored in the database), you will see an odometer in the bottom right of the screen. You can configure it to use miles or kilometers.
+A vehicle mileage tracker for QBCore, QBox and ESX. Supported vehicles can be tracked while driven; mileage for vehicles registered in the database is persisted, while unregistered vehicles are tracked temporarily.
 
 ## Installation
 
