@@ -1,8 +1,14 @@
-local lastLocation = nil
-local currentMileage = 0
-local fetchedExistingMileage = false
-local lastUpdatedMileage = nil
-local serverUpdateMileageThreshold, lastUpdatedMileageServer = 3, nil
+local activeVehicle = false
+local vehicleThreadStarted = false
+
+local function canTrackVehicle(vehicle)
+  if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then return false end
+  if cache.seat ~= -1 then return false end
+
+  local vehicleClass = GetVehicleClass(vehicle)
+  return vehicleClass ~= 13 and vehicleClass ~= 14 and vehicleClass ~= 15
+    and vehicleClass ~= 16 and vehicleClass ~= 17 and vehicleClass ~= 21
+end
 
 local function sendToNui(data)
   if GetResourceState("jg-hud") == "started" then
@@ -10,117 +16,100 @@ local function sendToNui(data)
     return
   end
 
-  if Config.ShowMileage then
-    SendNUIMessage(data)
-  end
+  if Config.ShowMileage then SendNUIMessage(data) end
 end
 
-local function getVehiclePlate(vehicle)
-  if not vehicle or not DoesEntityExist(vehicle) then return false end
+local function stopTracking()
+  if not activeVehicle then return end
 
-  local plate = GetVehicleNumberPlateText(vehicle)
-  if not plate then return false end
-
-  return string.gsub(plate, "^%s*(.-)%s*$", "%1")
+  activeVehicle = false
+  TriggerServerEvent("jg-vehiclemileage:server:finish-tracking")
+  sendToNui({ type = "hide" })
 end
 
-local function distanceCheck()
-  if not cache.vehicle then
-    sendToNui({ type = "hide" })
-    return false
-  end
-
-  local vehClass = GetVehicleClass(cache.vehicle)
-
-  if cache.seat ~= -1 or vehClass == 13 or vehClass == 14 or vehClass == 15 or vehClass == 16 or vehClass == 17 or vehClass == 21 then
-    sendToNui({ type = "hide" })
-    return false
-  end
-
-  if not lastLocation then
-    lastLocation = GetEntityCoords(cache.vehicle)
-  end
-
-  local plate = getVehiclePlate(cache.vehicle)
-  if not plate then return false end
-
-  if not fetchedExistingMileage then
-    currentMileage = Entity(cache.vehicle).state.vehicleMileage
-
-    if not currentMileage then
-      local mileage = lib.callback.await("jg-vehiclemileage:server:get-mileage", false, plate)
-      if not mileage then return false end
-      currentMileage = mileage
-    end
-    
-    fetchedExistingMileage = true
-    return true
-  end
-
-  local dist = 0
-  if IsVehicleOnAllWheels(cache.vehicle) and not IsEntityInWater(cache.vehicle) then
-    dist = #(lastLocation - GetEntityCoords(cache.vehicle))
-  end
-
-  local distKm = dist / 1000
-  currentMileage = currentMileage + distKm
-  lastLocation = GetEntityCoords(cache.vehicle)
-  local roundedMileage = tonumber(string.format("%.1f", currentMileage))
-
-  sendToNui({
-    type = "show",
-    value = roundedMileage,
-    unit = Config.Unit,
-    position = Config.Position
-  })
-
-  if roundedMileage ~= lastUpdatedMileage then
-    TriggerServerEvent("jg-vehiclemileage:server:sync-mileage", VehToNet(cache.vehicle), roundedMileage)
-    lastUpdatedMileage = roundedMileage
-  end
-
-  if not lastUpdatedMileageServer or math.abs(roundedMileage - lastUpdatedMileageServer) >= serverUpdateMileageThreshold then
-    TriggerServerEvent("jg-vehiclemileage:server:update-mileage", plate, roundedMileage)
-    lastUpdatedMileageServer = roundedMileage
-  end
-
-  return true
-end
-
-local vehicleThreadStarted = false
 local function startVehicleThread()
   if vehicleThreadStarted then return end
   vehicleThreadStarted = true
 
   CreateThread(function()
-    while cache.vehicle do
-      Wait(1000)
+    while true do
+      local vehicle = cache.vehicle
 
-      if not distanceCheck() then
+      if not canTrackVehicle(vehicle) then
+        stopTracking()
         break
       end
+
+      local netId = VehToNet(vehicle)
+      if netId == 0 then
+        stopTracking()
+        break
+      end
+
+      activeVehicle = vehicle
+      TriggerServerEvent("jg-vehiclemileage:server:track-tick", netId)
+
+      local mileage = Entity(vehicle).state?.vehicleMileage
+      if mileage then
+        sendToNui({
+          type = "show",
+          value = tonumber(string.format("%.1f", mileage)),
+          unit = Config.Unit,
+          position = Config.Position
+        })
+      end
+
+      Wait(1000)
     end
 
     vehicleThreadStarted = false
-    fetchedExistingMileage = false
-    lastUpdatedMileage = nil
   end)
 end
 
-lib.onCache("vehicle", function(vehicle)
-  local prevVehicle = cache.vehicle
-  
-  if not vehicle and prevVehicle and currentMileage then
-    TriggerServerEvent("jg-vehiclemileage:server:update-mileage", getVehiclePlate(prevVehicle), currentMileage)
+lib.onCache("vehicle", function()
+  if canTrackVehicle(cache.vehicle) then
+    startVehicleThread()
+  else
+    stopTracking()
+  end
+end)
+
+lib.onCache("seat", function()
+  if canTrackVehicle(cache.vehicle) then
+    startVehicleThread()
+  else
+    stopTracking()
+  end
+end)
+
+-- Handle resource starts when the player is already driving.
+CreateThread(function()
+  if canTrackVehicle(cache.vehicle) then startVehicleThread() end
+end)
+
+RegisterNetEvent("jg-vehiclemileage:client:confirmTripReset", function()
+  if not canTrackVehicle(cache.vehicle) then
+    lib.notify({ description = "You must be driving to reset the trip meter.", type = "error" })
     return
   end
 
-  startVehicleThread()
-end)
+  local response = lib.alertDialog({
+    header = "Reset trip meter",
+    content = "Are you sure you want to reset this vehicle's trip meter?",
+    centered = true,
+    cancel = true,
+  })
 
--- Handle restarts when ped is already in vehicle
-CreateThread(function()
-  if cache.vehicle then startVehicleThread() end
+  if response ~= "confirm" then return end
+
+  local success = lib.callback.await("jg-vehiclemileage:server:reset-trip", false)
+
+  if not success then
+    lib.notify({ description = "Unable to reset this vehicle's trip meter.", type = "error" })
+    return
+  end
+
+  lib.notify({ description = "Trip meter reset.", type = "success" })
 end)
 
 --------------------
@@ -130,7 +119,6 @@ end)
 ---@return number|false mileageKm
 exports("getMileage", function()
   if not cache.vehicle then return false end
-
   return Entity(cache.vehicle).state?.vehicleMileage or 0
 end)
 
@@ -139,15 +127,21 @@ end)
 exports("getMileageByEntity", function(ent)
   if not ent or ent == 0 then return false end
   if not DoesEntityExist(ent) or not IsEntityAVehicle(ent) then return false end
-
   return Entity(ent).state?.vehicleMileage or 0
+end)
+
+---@param ent integer
+---@return number|false tripMileageKm
+exports("getTripMileageByEntity", function(ent)
+  if not ent or ent == 0 then return false end
+  if not DoesEntityExist(ent) or not IsEntityAVehicle(ent) then return false end
+  return Entity(ent).state?.vehicleTripMileage or 0
 end)
 
 ---@param plate string
 ---@return number|false mileageKm
 exports("getMileageByPlate", function(plate)
   if not plate or plate == "" then return false end
-
   return lib.callback.await("jg-vehiclemileage:server:get-mileage", false, plate)
 end)
 

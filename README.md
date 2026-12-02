@@ -26,3 +26,22 @@ If you not using QBCore, Qbox or ESX and are instead running a different framewo
 ## Our other work
 
 JG Scripts makes the #1 most popular vehicle scripts for FiveM. You can see our entire collection here: https://jgscripts.com/scripts
+
+## Persistent trip meter
+
+The resource tracks odometer and trip distance for each vehicle. Both values are measured server-side and stored in the configured vehicle table. The trip reading remains until reset by the driver.
+
+- Use `/tripreset` while driving to confirm a trip reset.
+- Run the matching SQL installer in `install/` to add the `trip_mileage` column.
+
+Client export:
+
+```lua
+local tripKm = exports["jg-vehiclemileage"]:getTripMileageByEntity(vehicle)
+```
+
+Server export:
+
+```lua
+local tripKm = exports["jg-vehiclemileage"]:getTripMileageByEntity(vehicle)
+```
